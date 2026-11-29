@@ -1,0 +1,8 @@
+{
+  "name": "Vektor Native",
+  "description": "Plataforma para conversão de jogos de console para execução nativa no PC com otimização gráfica automática, biblioteca centralizada de mods e shaders, saves locais sincronizáveis e baixa latência para controles.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
