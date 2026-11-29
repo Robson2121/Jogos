@@ -1204,15 +1204,98 @@ void MixSynthApu() {}
 }
 
 namespace Vektor::Input {
+#ifdef _WIN32
+struct VektorXInputGamepad {
+    WORD wButtons;
+    BYTE bLeftTrigger;
+    BYTE bRightTrigger;
+    SHORT sThumbLX;
+    SHORT sThumbLY;
+    SHORT sThumbRX;
+    SHORT sThumbRY;
+};
+struct VektorXInputState {
+    DWORD dwPacketNumber;
+    VektorXInputGamepad Gamepad;
+};
+struct VektorJoyInfoEx {
+    DWORD dwSize;
+    DWORD dwFlags;
+    DWORD dwXpos;
+    DWORD dwYpos;
+    DWORD dwZpos;
+    DWORD dwRpos;
+    DWORD dwUpos;
+    DWORD dwVpos;
+    DWORD dwButtons;
+    DWORD dwButtonNumber;
+    DWORD dwPOV;
+    DWORD dwReserved1;
+    DWORD dwReserved2;
+};
+using PfnXInputGetState = DWORD(WINAPI*)(DWORD, VektorXInputState*);
+using PfnJoyGetPosEx = UINT(WINAPI*)(UINT, VektorJoyInfoEx*);
+#endif
+
 void PollXInputRaw(uint32_t* outMask) {
     if (!outMask) return;
     uint32_t mask = 0;
 #ifdef _WIN32
-    if (GetAsyncKeyState(VK_RETURN) & 0x8000) mask |= 0x0010u; // Start
-    if (GetAsyncKeyState('W') & 0x8000) mask |= 0x0001u;
-    if (GetAsyncKeyState('S') & 0x8000) mask |= 0x0002u;
-    if (GetAsyncKeyState('A') & 0x8000) mask |= 0x0004u;
-    if (GetAsyncKeyState('D') & 0x8000) mask |= 0x0008u;
+    static PfnXInputGetState pXInputGetState = nullptr;
+    static PfnJoyGetPosEx pJoyGetPosEx = nullptr;
+    static bool sProbed = false;
+    if (!sProbed) {
+        sProbed = true;
+        HMODULE hXInput = LoadLibraryA("xinput1_4.dll");
+        if (!hXInput) hXInput = LoadLibraryA("xinput9_1_0.dll");
+        if (hXInput) pXInputGetState = reinterpret_cast<PfnXInputGetState>(GetProcAddress(hXInput, "XInputGetState"));
+        HMODULE hWinMm = LoadLibraryA("winmm.dll");
+        if (hWinMm) pJoyGetPosEx = reinterpret_cast<PfnJoyGetPosEx>(GetProcAddress(hWinMm, "joyGetPosEx"));
+    }
+
+    if (pXInputGetState) {
+        VektorXInputState xi{};
+        if (pXInputGetState(0, &xi) == 0) {
+            WORD b = xi.Gamepad.wButtons;
+            if ((b & 0x0001) || xi.Gamepad.sThumbLY > 12000) mask |= 0x0001u;  // Up
+            if ((b & 0x0002) || xi.Gamepad.sThumbLY < -12000) mask |= 0x0002u; // Down
+            if ((b & 0x0004) || xi.Gamepad.sThumbLX < -12000) mask |= 0x0004u; // Left
+            if ((b & 0x0008) || xi.Gamepad.sThumbLX > 12000) mask |= 0x0008u;  // Right
+            if (b & 0x0010) mask |= 0x0010u; // Start
+            if (b & 0x0020) mask |= 0x0020u; // Select/Back
+            if (b & 0x1000) mask |= 0x0040u; // A / Cross
+            if (b & 0x2000) mask |= 0x0080u; // B / Circle
+            if (b & 0x4000) mask |= 0x0100u; // X / Square
+            if (b & 0x8000) mask |= 0x0200u; // Y / Triangle
+        }
+    }
+
+    if (pJoyGetPosEx) {
+        VektorJoyInfoEx ji{};
+        ji.dwSize = sizeof(VektorJoyInfoEx);
+        ji.dwFlags = 0x000000FFu; // JOY_RETURNALL
+        for (UINT j = 0; j < 4; ++j) {
+            if (pJoyGetPosEx(j, &ji) == 0) {
+                if (ji.dwYpos < 20000 || ji.dwPOV == 0 || ji.dwPOV == 4500 || ji.dwPOV == 31500) mask |= 0x0001u;
+                if (ji.dwYpos > 45000 || (ji.dwPOV >= 13500 && ji.dwPOV <= 22500)) mask |= 0x0002u;
+                if (ji.dwXpos < 20000 || (ji.dwPOV >= 22500 && ji.dwPOV <= 31500)) mask |= 0x0004u;
+                if (ji.dwXpos > 45000 || (ji.dwPOV >= 4500 && ji.dwPOV <= 13500)) mask |= 0x0008u;
+                if (ji.dwButtons & 0x0001u) mask |= 0x0100u;
+                if (ji.dwButtons & 0x0002u) mask |= 0x0080u;
+                if (ji.dwButtons & 0x0004u) mask |= 0x0040u;
+                if (ji.dwButtons & 0x0008u) mask |= 0x0200u;
+                if (ji.dwButtons & 0x0100u) mask |= 0x0020u;
+                if (ji.dwButtons & 0x0200u) mask |= 0x0010u;
+                break;
+            }
+        }
+    }
+
+    if (GetAsyncKeyState(VK_RETURN) & 0x8000) mask |= 0x0010u;
+    if ((GetAsyncKeyState('W') & 0x8000) || (GetAsyncKeyState(VK_UP) & 0x8000)) mask |= 0x0001u;
+    if ((GetAsyncKeyState('S') & 0x8000) || (GetAsyncKeyState(VK_DOWN) & 0x8000)) mask |= 0x0002u;
+    if ((GetAsyncKeyState('A') & 0x8000) || (GetAsyncKeyState(VK_LEFT) & 0x8000)) mask |= 0x0004u;
+    if ((GetAsyncKeyState('D') & 0x8000) || (GetAsyncKeyState(VK_RIGHT) & 0x8000)) mask |= 0x0008u;
 #endif
     *outMask = mask;
 }

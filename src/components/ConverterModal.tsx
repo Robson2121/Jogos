@@ -27,6 +27,11 @@ import {
   inspectRomFile,
 } from '../utils/hardwareDetect';
 import { resolveOriginalGameCover } from '../utils/coverArt';
+import {
+  applyEngineResolutionToGame,
+  EngineResolutionResult,
+  resolveOrReverseEngineerGameEngine,
+} from '../utils/engineResolver';
 import { putStoredRomFile } from '../utils/indexedDbRoms';
 import { formatBytes } from '../utils/indexedDbSaves';
 import {
@@ -232,10 +237,10 @@ const CONSOLE_ARCHITECTURES: {
 ];
 
 const PIPELINE_STEPS = [
-  'Extraindo cabeçalho binário e tabela de símbolos',
-  'Recompilando instruções da CPU do console para x86_64 nativo',
-  'Traduzindo chamadas gráficas e áudio DSP para Vulkan 1.3 / DX12',
-  'Gerando instalador blindado PC com verificação preventiva de erros',
+  'Extraindo cabeçalho binário, opcodes e tabela de símbolos',
+  'Buscando e baixando automaticamente o motor gráfico do console na internet',
+  'Gerando motor gráfico C++20 por engenharia reversa (fallback automático)',
+  'Empacotando instalador PC com shaders pré-compilados e BIOS automática',
 ];
 
 export function ConverterModal({
@@ -271,6 +276,7 @@ export function ConverterModal({
   const [conversionDone, setConversionDone] = useState(false);
   const [convertedGame, setConvertedGame] = useState<GameTitle | null>(null);
   const [autoInstaller, setAutoInstaller] = useState<GeneratedInstallerResult | null>(null);
+  const [engineResolution, setEngineResolution] = useState<EngineResolutionResult | null>(null);
 
   useEffect(() => {
     if (!isOpen || customCoverDataUrl) return;
@@ -387,124 +393,152 @@ export function ConverterModal({
     });
   };
 
-  const startConversion = () => {
+  const startConversion = async () => {
     const finalTitle = title.trim() || `Título ${selectedConsole}`;
     setIsConverting(true);
     setConversionDone(false);
     setAutoInstaller(null);
+    setEngineResolution(null);
     setCurrentStep(0);
-    setProgress(8);
+    setProgress(15);
 
     const archInfo =
       CONSOLE_ARCHITECTURES.find((a) => a.console === selectedConsole) ||
       CONSOLE_ARCHITECTURES[0];
 
-    const stepTimers = [400, 850, 1350, 1850];
-    stepTimers.forEach((delay, idx) => {
-      window.setTimeout(async () => {
-        setCurrentStep(idx);
-        setProgress(Math.min(100, (idx + 1) * 25));
+    const sleep = (ms: number) => new Promise((r) => window.setTimeout(r, ms));
 
-        if (idx === stepTimers.length - 1) {
-          const optimized = computeAutoOptimizedConfig(selectedConsole, hardware);
-          const slug = finalTitle
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, '_')
-            .replace(/^_|_$/g, '');
+    try {
+      await sleep(250);
+      setCurrentStep(1);
+      setProgress(40);
 
-          let finalCover = customCoverDataUrl || resolvedCoverUrl;
-          if (!finalCover) {
-            finalCover =
-              (await resolveOriginalGameCover(
-                finalTitle,
-                selectedConsole,
-                inspection?.ps3TitleId
-              )) ||
-              inspection?.ps3IconDataUrl ||
-              null;
-          }
+      const resolution = await resolveOrReverseEngineerGameEngine(
+        finalTitle,
+        selectedConsole,
+        selectedFile,
+        uniforms,
+        controllerProfile
+      );
 
-          const isPs3Disc =
-            Boolean(inspection?.isPs3DiscFolder) ||
-            (selectedConsole === 'PlayStation 3' &&
-              Boolean(
-                selectedFile?.name.toLowerCase().endsWith('.sfb') ||
-                  selectedFile?.name.toLowerCase().endsWith('.sfo') ||
-                  selectedFile?.name.toUpperCase() === 'EBOOT.BIN'
-              ));
+      setCurrentStep(2);
+      setProgress(70);
+      await sleep(250);
 
-          const newGame: GameTitle = {
-            id: `game-${Date.now()}`,
-            title: finalTitle,
-            console: selectedConsole,
-            originalFormat: inspection
-              ? `${inspection.detectedFormat} · ${archInfo.isa.split(' → ')[0]}`
-              : archInfo.format,
-            nativeTarget: `${targetOs} · ${graphicsApi}`,
-            sizeGb: inspection
-              ? Number(Math.max(0.01, inspection.sizeBytes / (1024 * 1024 * 1024)).toFixed(2))
-              : archInfo.sampleSizeGb,
-            buildStatus: 'Otimizado',
-            coverImage: finalCover || archInfo.cover,
-            detectedHash: inspection?.sha256.slice(0, 24) || 'c491a0e8b32d91f07a44',
-            executableName: `${slug || 'game'}_${targetOs === 'Windows x64' ? 'x64.exe' : 'x64.AppImage'}`,
-            lastPlayed: 'Recém-convertido',
-            graphicsConfig: optimized,
-            sourceFileName: isPs3Disc ? 'PS3_DISC.SFB' : selectedFile?.name,
-            sourceFile: isPs3Disc ? undefined : selectedFile ?? undefined,
-            ps3TitleId: inspection?.ps3TitleId,
-            isPs3DiscFolder: isPs3Disc || undefined,
-          };
+      const optimized = computeAutoOptimizedConfig(selectedConsole, hardware);
+      const slug = finalTitle
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_|_$/g, '');
 
-          const installerOs: InstallerTargetOs =
-            targetOs === 'Linux x64' ? 'linux' : targetOs === 'SteamOS' ? 'steamos' : 'windows';
-          const safeFolder = sanitizeWindowsFileName(newGame.title);
-          const defaultDir =
-            installerOs === 'windows'
-              ? `C:\\Games\\VektorNative\\${safeFolder}`
-              : installerOs === 'steamos'
-              ? `/home/deck/Games/VektorNative/${safeFolder}`
-              : `~/Games/VektorNative/${safeFolder}`;
+      let finalCover = customCoverDataUrl || resolvedCoverUrl;
+      if (!finalCover) {
+        finalCover =
+          (await resolveOriginalGameCover(
+            finalTitle,
+            selectedConsole,
+            inspection?.ps3TitleId
+          )) ||
+          inspection?.ps3IconDataUrl ||
+          null;
+      }
 
-          const generated = await buildNativeInstallerArchive(
-            newGame,
-            {
-              targetOs: installerOs,
-              installDir: defaultDir,
-              createDesktopShortcut: true,
-              createMenuShortcut: true,
-              includeGraphicsConfig: true,
-              includeModsAndShaders: true,
-              includeLocalSaves: true,
-              includeControllerProfile: true,
-              autoProvisionEngine: true,
-              autoProvisionBios: true,
-              enableShaderPreCache: true,
-              autoDownloadCover: true,
-              verifyIntegrity: true,
-            },
-            mods,
-            uniforms,
-            saves,
-            controllerProfile
-          );
+      const isPs3Disc =
+        Boolean(inspection?.isPs3DiscFolder) ||
+        (selectedConsole === 'PlayStation 3' &&
+          Boolean(
+            selectedFile?.name.toLowerCase().endsWith('.sfb') ||
+              selectedFile?.name.toLowerCase().endsWith('.sfo') ||
+              selectedFile?.name.toUpperCase() === 'EBOOT.BIN'
+          ));
 
-          if (selectedFile && !isPs3Disc) {
-            try {
-              await putStoredRomFile(newGame.id, selectedFile);
-            } catch {
-              // Ignora caso exceda o limite do IndexedDB
-            }
-          }
+      const baseGame: GameTitle = {
+        id: `game-${Date.now()}`,
+        title: finalTitle,
+        console: selectedConsole,
+        originalFormat: inspection
+          ? `${inspection.detectedFormat} · ${archInfo.isa.split(' → ')[0]}`
+          : archInfo.format,
+        nativeTarget: `${targetOs} · ${graphicsApi}`,
+        sizeGb: inspection
+          ? Number(Math.max(0.01, inspection.sizeBytes / (1024 * 1024 * 1024)).toFixed(2))
+          : archInfo.sampleSizeGb,
+        buildStatus: 'Otimizado',
+        coverImage: finalCover || archInfo.cover,
+        detectedHash: inspection?.sha256.slice(0, 24) || resolution.decompilationAnalysis.sha256.slice(0, 24),
+        executableName: `${slug || 'game'}_${targetOs === 'Windows x64' ? 'x64.exe' : 'x64.AppImage'}`,
+        lastPlayed: 'Recém-convertido',
+        graphicsConfig: optimized,
+        sourceFileName: isPs3Disc ? 'PS3_DISC.SFB' : selectedFile?.name,
+        sourceFile: isPs3Disc ? undefined : selectedFile ?? undefined,
+        ps3TitleId: inspection?.ps3TitleId,
+        isPs3DiscFolder: isPs3Disc || undefined,
+      };
 
-          onCompleteConversion(newGame);
-          setConvertedGame(newGame);
-          setAutoInstaller(generated);
-          setIsConverting(false);
-          setConversionDone(true);
+      const newGame = applyEngineResolutionToGame(baseGame, resolution);
+
+      setCurrentStep(3);
+      setProgress(90);
+
+      const installerOs: InstallerTargetOs =
+        targetOs === 'Linux x64' ? 'linux' : targetOs === 'SteamOS' ? 'steamos' : 'windows';
+      const safeFolder = sanitizeWindowsFileName(newGame.title);
+      const defaultDir =
+        installerOs === 'windows'
+          ? `C:\\Games\\VektorNative\\${safeFolder}`
+          : installerOs === 'steamos'
+          ? `/home/deck/Games/VektorNative/${safeFolder}`
+          : `~/Games/VektorNative/${safeFolder}`;
+
+      const generated = await buildNativeInstallerArchive(
+        newGame,
+        {
+          targetOs: installerOs,
+          installDir: defaultDir,
+          createDesktopShortcut: true,
+          createMenuShortcut: true,
+          includeGraphicsConfig: true,
+          includeModsAndShaders: true,
+          includeLocalSaves: true,
+          includeControllerProfile: true,
+          autoProvisionEngine: true,
+          autoProvisionBios: true,
+          enableShaderPreCache: true,
+          autoDownloadCover: true,
+          verifyIntegrity: true,
+          resolvedEngineUrl: resolution.resolvedDownloadUrl,
+          resolvedEngineSource: resolution.source,
+          reverseEngineCppSources: {
+            cmake: resolution.decompilationAnalysis.cmakePreview,
+            mainCpp: resolution.decompilationAnalysis.mainCppPreview,
+            cpuRecompCpp: resolution.decompilationAnalysis.cpuRecompPreview,
+            halGraphicsCpp: resolution.decompilationAnalysis.halGraphicsPreview,
+          },
+        },
+        mods,
+        uniforms,
+        saves,
+        controllerProfile
+      );
+
+      if (selectedFile && !isPs3Disc) {
+        try {
+          await putStoredRomFile(newGame.id, selectedFile);
+        } catch {
+          // Ignora caso exceda o limite do IndexedDB
         }
-      }, delay);
-    });
+      }
+
+      setProgress(100);
+      onCompleteConversion(newGame);
+      setConvertedGame(newGame);
+      setEngineResolution(resolution);
+      setAutoInstaller(generated);
+      setIsConverting(false);
+      setConversionDone(true);
+    } catch {
+      setIsConverting(false);
+    }
   };
 
   const resetAndClose = () => {
@@ -518,6 +552,7 @@ export function ConverterModal({
     setConversionDone(false);
     setConvertedGame(null);
     setAutoInstaller(null);
+    setEngineResolution(null);
     setProgress(0);
     onClose();
   };
@@ -528,6 +563,16 @@ export function ConverterModal({
     const a = document.createElement('a');
     a.href = url;
     a.download = autoInstaller.zipFileName;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const downloadReverseCppEngine = () => {
+    if (!engineResolution) return;
+    const url = URL.createObjectURL(engineResolution.cppPortArchive.zipBlob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = engineResolution.cppPortArchive.zipFileName;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -565,7 +610,7 @@ export function ConverterModal({
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept=".nes,.sfc,.smc,.md,.gen,.smd,.32x,.gba,.gbc,.gb,.nds,.dsi,.a26,.a78,.sms,.gg,.pce,.neo,.cue,.cdi,.gdi,.iso,.nsp,.xci,.pkg,.sfb,.sfo,.rvz,.xex,.cso,.z64,.n64,.bin,.chd,.elf"
+                  accept=".nes,.sfc,.smc,.md,.gen,.smd,.32x,.gba,.gbc,.gb,.nds,.dsi,.a26,.a78,.sms,.gg,.pce,.neo,.cue,.cdi,.gdi,.iso,.nsp,.xci,.pkg,.sfb,.sfo,.rvz,.wbfs,.gcm,.wia,.gcz,.ciso,.wad,.tgc,.dol,.xex,.cso,.z64,.n64,.v64,.bin,.img,.pbp,.mdf,.ecm,.chd,.elf"
                   onChange={(e) => handleFileChange(e.target.files?.[0] ?? null)}
                   className="hidden"
                 />
@@ -581,10 +626,26 @@ export function ConverterModal({
                   onDragOver={(e) => e.preventDefault()}
                   onDrop={(e) => {
                     e.preventDefault();
-                    if (e.dataTransfer.files.length > 1) {
+                    const dropped = Array.from(e.dataTransfer.files);
+                    const looksLikePs3 = dropped.some((f) => {
+                      const up = f.name.toUpperCase();
+                      return (
+                        up === 'PS3_DISC.SFB' ||
+                        up === 'PARAM.SFO' ||
+                        up === 'EBOOT.BIN' ||
+                        up.endsWith('.SFB') ||
+                        up.endsWith('.SFO')
+                      );
+                    });
+                    if (dropped.length > 1 && looksLikePs3) {
                       handlePs3FolderChange(e.dataTransfer.files);
                     } else {
-                      handleFileChange(e.dataTransfer.files?.[0] ?? null);
+                      const preferred =
+                        dropped.find((f) => /\.bin$/i.test(f.name)) ||
+                        dropped.find((f) => /\.cue$/i.test(f.name)) ||
+                        dropped[0] ||
+                        null;
+                      handleFileChange(preferred);
                     }
                   }}
                   role="button"
@@ -600,7 +661,7 @@ export function ConverterModal({
                   <p className="text-sm font-medium text-slate-200">
                     {isInspecting
                       ? 'Lendo cabeçalho binário e calculando SHA-256...'
-                      : 'Selecionar ROM, ISO ou PS3_DISC.SFB (.SFC, .NDS, .ISO, .SFB, .PKG, .NSP)'}
+                      : 'Selecionar ROM, ISO ou PS3_DISC.SFB (.BIN, .CUE, .SFC, .NDS, .ISO, .SFB, .PKG)'}
                   </p>
                   <p className="mt-1 text-xs text-slate-500">
                     Compatível com consoles antigos e PS3 em pasta (.SFB + PS3_GAME). Inspeção 100% local.
@@ -826,14 +887,15 @@ export function ConverterModal({
             <div className="space-y-5">
               <div className="flex items-start gap-3 rounded-lg border border-emerald-500/30 bg-emerald-950/20 p-4">
                 <CheckCircle2 className="h-5 w-5 text-emerald-400 shrink-0 mt-0.5" aria-hidden="true" />
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   <h3 className="font-display text-base font-semibold text-emerald-100">
-                    Conversão Concluída e Instalador PC Gerado Automaticamente
+                    Conversão Concluída — Motor Gráfico & Instalador PC Prontos
                   </h3>
                   <p className="text-xs text-emerald-200/80 leading-relaxed">
-                    O pacote <span className="font-mono">{autoInstaller.zipFileName}</span> ({formatBytes(autoInstaller.zipBlob.size)}) compila automaticamente o executável{' '}
-                    <span className="font-mono">{convertedGame?.executableName}</span> no Windows 10/11 ao executar{' '}
-                    <span className="font-mono">Instalar_Jogo.cmd</span>, baixa automaticamente a capa oficial do jogo (aplicada como ícone do .exe e atalhos), provisiona o motor gráfico ({autoInstaller.engineSummary}) e abre o jogo em seguida.
+                    {engineResolution?.summaryMessage}
+                  </p>
+                  <p className="text-xs text-emerald-200/75 leading-relaxed">
+                    O pacote <span className="font-mono">{autoInstaller.zipFileName}</span> ({formatBytes(autoInstaller.zipBlob.size)}) baixa/instala o motor gráfico ({autoInstaller.engineSummary}), compila o fallback C++20 por engenharia reversa automaticamente se estiver sem internet, configura BIOS/shaders e abre <span className="font-mono">{convertedGame?.executableName}</span>.
                   </p>
                 </div>
               </div>
@@ -853,7 +915,7 @@ export function ConverterModal({
                             chk.status === 'corrigido' ? 'text-amber-400' : 'text-emerald-400'
                           }`}
                         >
-                          {chk.status === 'corrigido' ? 'Corrigido' : 'Aprovado'}
+                          {chk.status === 'corrigido' ? 'Fallback Ativo' : 'Aprovado'}
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-500">{chk.detail}</p>
@@ -880,7 +942,7 @@ export function ConverterModal({
                 onClick={startConversion}
                 className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500 transition-colors whitespace-nowrap shrink-0"
               >
-                Converter e Gerar Instalador
+                Converter e Baixar Motor
               </button>
             </>
           )}
@@ -900,6 +962,16 @@ export function ConverterModal({
                   <span>Personalizar Destino</span>
                 </button>
               )}
+              {engineResolution && (
+                <button
+                  type="button"
+                  onClick={downloadReverseCppEngine}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-600/15 px-3.5 py-2 text-xs font-medium text-emerald-300 hover:bg-emerald-600/25 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Motor C++ (Eng. Reversa)</span>
+                </button>
+              )}
               {autoInstaller && (
                 <button
                   type="button"
@@ -907,7 +979,7 @@ export function ConverterModal({
                   className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500 transition-colors whitespace-nowrap shrink-0"
                 >
                   <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Baixar Instalador PC (.ZIP)</span>
+                  <span>Baixar Instalador + Motor (.ZIP)</span>
                 </button>
               )}
               <button

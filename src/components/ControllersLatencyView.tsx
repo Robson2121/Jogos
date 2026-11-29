@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Download, Gamepad2 } from 'lucide-react';
-import { ControllerProfile, ResponseCurveType } from '../types/app';
+import { ControllerProfile, GameTitle, ResponseCurveType } from '../types/app';
+import { GamepadTesterPanel } from './GamepadTesterPanel';
 
 interface ControllersLatencyViewProps {
+  games?: GameTitle[];
   profiles: ControllerProfile[];
   activeProfileId: string;
   onSelectProfile: (id: string) => void;
@@ -41,6 +43,7 @@ function applyCurveValue(
 }
 
 export function ControllersLatencyView({
+  games = [],
   profiles,
   activeProfileId,
   onSelectProfile,
@@ -237,6 +240,13 @@ export function ControllersLatencyView({
           </button>
         </div>
       </section>
+
+      {/* Interactive Real-Time Gamepad Tester & Console Platform Remapper */}
+      <GamepadTesterPanel
+        games={games}
+        activeProfile={activeProfile}
+        onUpdateProfile={onUpdateProfile}
+      />
 
       {/* Main 2-Column Workbench */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">

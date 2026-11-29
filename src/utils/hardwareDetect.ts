@@ -256,10 +256,12 @@ export async function inspectRomFile(file: File): Promise<RomInspectionResult> {
   const sha256 = await sha256FromBuffer(hashSample);
 
   const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+  const fileNameLower = file.name.toLowerCase();
   let detectedConsole: ConsolePlatform = 'PlayStation 2';
   let detectedFormat = ext ? ext.toUpperCase() : 'BIN';
 
   // Magic header check for iNES ("NES\x1A"), PS3 .SFB (".SFB"), PS3 PARAM.SFO ("\x00PSF")
+  // and GameCube / Wii disc & container formats (RVZ, WIA, WBFS, GCZ, Wii 0x5D1C9EA3, GC 0xC2339F3D, NKit)
   let ps3TitleId: string | undefined;
   let ps3FolderName: string | undefined;
   let isPs3DiscFolder = false;
@@ -267,6 +269,69 @@ export async function inspectRomFile(file: File): Promise<RomInspectionResult> {
 
   const isSfbMagic = bytes[0] === 0x2e && bytes[1] === 0x53 && bytes[2] === 0x46 && bytes[3] === 0x42;
   const isSfoMagic = bytes[0] === 0x00 && bytes[1] === 0x50 && bytes[2] === 0x53 && bytes[3] === 0x46;
+
+  const hasWiiMagicAt = (off: number) =>
+    bytes.length > off + 3 &&
+    bytes[off] === 0x5d &&
+    bytes[off + 1] === 0x1c &&
+    bytes[off + 2] === 0x9e &&
+    bytes[off + 3] === 0xa3;
+  const hasGcMagicAt = (off: number) =>
+    bytes.length > off + 3 &&
+    bytes[off] === 0xc2 &&
+    bytes[off + 1] === 0x33 &&
+    bytes[off + 2] === 0x9f &&
+    bytes[off + 3] === 0x3d;
+
+  const isWbfsMagic = bytes[0] === 0x57 && bytes[1] === 0x42 && bytes[2] === 0x46 && bytes[3] === 0x53; // "WBFS"
+  const isRvzMagic = bytes[0] === 0x52 && bytes[1] === 0x56 && bytes[2] === 0x5a && bytes[3] === 0x01; // "RVZ\x01"
+  const isWiaMagic = bytes[0] === 0x57 && bytes[1] === 0x49 && bytes[2] === 0x41 && bytes[3] === 0x01; // "WIA\x01"
+  const isGczMagic =
+    (bytes[0] === 0x01 && bytes[1] === 0xc0 && bytes[2] === 0x0b && bytes[3] === 0xb1) ||
+    (bytes[0] === 0xb1 && bytes[1] === 0x0b && bytes[2] === 0xc0 && bytes[3] === 0x01);
+  const isNkitMagic =
+    bytes.length > 0x203 &&
+    bytes[0x200] === 0x4e &&
+    bytes[0x201] === 0x4b &&
+    bytes[0x202] === 0x49 &&
+    bytes[0x203] === 0x54; // "NKIT"
+  const isWiiDiscMagic = hasWiiMagicAt(0x18) || hasWiiMagicAt(0x218);
+  const isGcDiscMagic = hasGcMagicAt(0x1c) || hasGcMagicAt(0x21c);
+  const isWiiOrGcByName =
+    /(?:^|[^a-z0-9])(wii|gamecube|ngc|gcn|nkit|wbfs|rvz|dolphin)(?:[^a-z0-9]|$)/i.test(fileNameLower) ||
+    /(?:bros|mario|zelda|metroid|kart|smash|party|sports|galaxy|donkey|kirby)wii/i.test(fileNameLower);
+
+  const isRawCdSync =
+    bytes.length >= 16 &&
+    bytes[0] === 0x00 &&
+    bytes[1] === 0xff &&
+    bytes[2] === 0xff &&
+    bytes[3] === 0xff &&
+    bytes[4] === 0xff &&
+    bytes[5] === 0xff &&
+    bytes[6] === 0xff &&
+    bytes[7] === 0xff &&
+    bytes[8] === 0xff &&
+    bytes[9] === 0xff &&
+    bytes[10] === 0xff &&
+    bytes[11] === 0x00;
+
+  let headerAscii = '';
+  const asciiLimit = Math.min(bytes.length, 65536);
+  for (let i = 0; i < asciiLimit; i++) {
+    const b = bytes[i];
+    headerAscii += b >= 32 && b <= 126 ? String.fromCharCode(b) : ' ';
+  }
+
+  const hasPs1CdSignature =
+    (headerAscii.includes('PLAYSTATION') && headerAscii.includes('CD-XA001')) ||
+    (isRawCdSync && headerAscii.includes('PLAYSTATION') && file.size < 860 * 1024 * 1024);
+  const hasSaturnSignature = headerAscii.includes('SEGA SEGASATURN');
+  const hasDreamcastSignature = headerAscii.includes('SEGA SEGAKATANA');
+  const hasMegaDriveSignature =
+    file.size < 16 * 1024 * 1024 &&
+    (headerAscii.slice(0, 512).includes('SEGA GENESIS') ||
+      headerAscii.slice(0, 512).includes('SEGA MEGA DRIVE'));
 
   if (bytes[0] === 0x4e && bytes[1] === 0x45 && bytes[2] === 0x53 && bytes[3] === 0x1a) {
     detectedConsole = 'NES / Famicom';
@@ -283,6 +348,27 @@ export async function inspectRomFile(file: File): Promise<RomInspectionResult> {
     const parsed = parsePs3ParamSfo(bytes);
     sfoTitle = parsed.title;
     ps3TitleId = parsed.titleId;
+  } else if (isWbfsMagic) {
+    detectedConsole = 'GameCube / Wii';
+    detectedFormat = 'Wii WBFS';
+  } else if (isRvzMagic) {
+    detectedConsole = 'GameCube / Wii';
+    detectedFormat = 'Dolphin RVZ';
+  } else if (isWiaMagic) {
+    detectedConsole = 'GameCube / Wii';
+    detectedFormat = 'Wii WIA';
+  } else if (isGczMagic) {
+    detectedConsole = 'GameCube / Wii';
+    detectedFormat = 'Dolphin GCZ';
+  } else if (isWiiDiscMagic) {
+    detectedConsole = 'GameCube / Wii';
+    detectedFormat = isNkitMagic ? 'Wii NKit ISO' : 'Wii Disc ISO';
+  } else if (isGcDiscMagic) {
+    detectedConsole = 'GameCube / Wii';
+    detectedFormat = isNkitMagic ? 'GameCube NKit ISO' : 'GameCube Disc ISO';
+  } else if (isNkitMagic) {
+    detectedConsole = 'GameCube / Wii';
+    detectedFormat = 'NKit ISO (Wii/GC)';
   } else if (ext === 'a26' || ext === 'a78') {
     detectedConsole = 'Atari 2600 / 7800';
   } else if (ext === 'nes' || ext === 'fds' || ext === 'unf') {
@@ -301,13 +387,23 @@ export async function inspectRomFile(file: File): Promise<RomInspectionResult> {
     detectedConsole = 'Game Boy / GBA';
   } else if (ext === 'nds' || ext === 'dsi') {
     detectedConsole = 'Nintendo DS';
-  } else if (ext === 'cue' || ext === 'pbp') {
+  } else if (ext === 'cue' || ext === 'pbp' || ext === 'ecm') {
     detectedConsole = 'PlayStation 1';
   } else if (ext === 'cdi' || ext === 'gdi') {
     detectedConsole = 'Dreamcast';
   } else if (ext === 'nsp' || ext === 'xci') {
     detectedConsole = 'Nintendo Switch';
-  } else if (ext === 'rvz' || ext === 'gcm' || ext === 'wbfs' || ext === 'dol') {
+  } else if (
+    ext === 'rvz' ||
+    ext === 'gcm' ||
+    ext === 'wbfs' ||
+    ext === 'dol' ||
+    ext === 'wia' ||
+    ext === 'gcz' ||
+    ext === 'ciso' ||
+    ext === 'wad' ||
+    ext === 'tgc'
+  ) {
     detectedConsole = 'GameCube / Wii';
   } else if (ext === 'pkg' || ext === 'eboot') {
     detectedConsole = 'PlayStation 3';
@@ -321,10 +417,32 @@ export async function inspectRomFile(file: File): Promise<RomInspectionResult> {
     detectedConsole = 'PlayStation 3';
     detectedFormat = 'PS3 EBOOT.BIN';
     isPs3DiscFolder = true;
-  } else if (ext === 'bin' && file.size < 16 * 1024 * 1024) {
+  } else if (isWiiOrGcByName && ['iso', 'img', 'bin', 'chd', 'elf', 'nkit', 'zip', '7z'].includes(ext)) {
+    detectedConsole = 'GameCube / Wii';
+    detectedFormat = ext === 'iso' ? 'Wii / GC ISO' : detectedFormat;
+  } else if (hasSaturnSignature && ['bin', 'iso', 'img', 'chd'].includes(ext)) {
+    detectedConsole = 'Sega Saturn';
+    detectedFormat = `Saturn Disc (.${ext.toUpperCase()})`;
+  } else if (hasDreamcastSignature && ['bin', 'iso', 'img', 'chd'].includes(ext)) {
+    detectedConsole = 'Dreamcast';
+    detectedFormat = `Dreamcast Disc (.${ext.toUpperCase()})`;
+  } else if (hasPs1CdSignature && ['bin', 'img', 'iso', 'mdf', 'chd'].includes(ext)) {
+    detectedConsole = 'PlayStation 1';
+    detectedFormat = `PS1 CD Image (.${ext.toUpperCase()})`;
+  } else if (hasMegaDriveSignature && ext === 'bin') {
     detectedConsole = 'Mega Drive / Genesis';
+    detectedFormat = 'Mega Drive ROM (.BIN)';
+  } else if (ext === 'bin' && !isRawCdSync && file.size < 16 * 1024 * 1024) {
+    detectedConsole = 'Mega Drive / Genesis';
+  } else if (ext === 'bin' || ext === 'img' || ext === 'mdf') {
+    if (isRawCdSync || file.size < 860 * 1024 * 1024) {
+      detectedConsole = 'PlayStation 1';
+      detectedFormat = `PS1 CD Image (.${ext.toUpperCase()})`;
+    } else {
+      detectedConsole = 'PlayStation 2';
+    }
   } else if (ext === 'iso' || ext === 'chd' || ext === 'elf') {
-    if (file.size < 750 * 1024 * 1024) {
+    if (file.size < 860 * 1024 * 1024) {
       detectedConsole = 'PlayStation 1';
     } else if (file.size > 4.9e9) {
       detectedConsole = 'PlayStation 3';

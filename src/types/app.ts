@@ -130,6 +130,49 @@ export interface SyncConflict {
 
 export type ResponseCurveType = 'linear' | 'dynamic' | 'precision' | 'aggressive';
 
+export type PlatformMappingKey =
+  | 'wii_sideways'
+  | 'wii_nunchuk'
+  | 'gamecube'
+  | 'playstation'
+  | 'snes'
+  | 'n64'
+  | 'megadrive'
+  | 'psp'
+  | 'switch'
+  | 'xbox360'
+  | 'dreamcast'
+  | 'nds';
+
+export type PhysicalInputCode =
+  | 'btn_0'
+  | 'btn_1'
+  | 'btn_2'
+  | 'btn_3'
+  | 'btn_4'
+  | 'btn_5'
+  | 'btn_6'
+  | 'btn_7'
+  | 'btn_8'
+  | 'btn_9'
+  | 'btn_10'
+  | 'btn_11'
+  | 'btn_12'
+  | 'btn_13'
+  | 'btn_14'
+  | 'btn_15'
+  | 'btn_16'
+  | 'lstick_up'
+  | 'lstick_down'
+  | 'lstick_left'
+  | 'lstick_right'
+  | 'rstick_up'
+  | 'rstick_down'
+  | 'rstick_left'
+  | 'rstick_right'
+  | `raw_btn_${number}`
+  | `raw_axis_${number}_${'+' | '-'}`;
+
 export interface ControllerProfile {
   id: string;
   name: string;
@@ -143,6 +186,7 @@ export interface ControllerProfile {
   rawHidBypass: boolean;
   swapNintendoFaceButtons: boolean;
   swapConfirmCancel: boolean;
+  customMappings?: Partial<Record<PlatformMappingKey, Record<string, PhysicalInputCode>>>;
 }
 
 export interface RomInspectionResult {

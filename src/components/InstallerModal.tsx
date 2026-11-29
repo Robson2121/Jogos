@@ -24,6 +24,8 @@ import {
   InstallerTargetOs,
   sanitizeWindowsFileName,
 } from '../utils/installerBuilder';
+import { resolveOrReverseEngineerGameEngine } from '../utils/engineResolver';
+import { getStoredRomFile } from '../utils/indexedDbRoms';
 import { formatBytes } from '../utils/indexedDbSaves';
 
 interface InstallerModalProps {
@@ -110,8 +112,22 @@ export function InstallerModal({
   const handleBuildInstaller = async () => {
     setIsBuilding(true);
     try {
+      const storedFile = game.sourceFile || (await getStoredRomFile(game.id));
+      const resolution = autoProvisionEngine
+        ? await resolveOrReverseEngineerGameEngine(
+            game.title,
+            game.console,
+            storedFile,
+            uniforms,
+            controllerProfile
+          )
+        : null;
+
+      const gameWithRom =
+        storedFile && !game.sourceFile ? { ...game, sourceFile: storedFile } : game;
+
       const generated = await buildNativeInstallerArchive(
-        game,
+        gameWithRom,
         {
           targetOs,
           installDir,
@@ -126,6 +142,16 @@ export function InstallerModal({
           enableShaderPreCache,
           autoDownloadCover,
           verifyIntegrity,
+          resolvedEngineUrl: resolution?.resolvedDownloadUrl,
+          resolvedEngineSource: resolution?.source,
+          reverseEngineCppSources: resolution
+            ? {
+                cmake: resolution.decompilationAnalysis.cmakePreview,
+                mainCpp: resolution.decompilationAnalysis.mainCppPreview,
+                cpuRecompCpp: resolution.decompilationAnalysis.cpuRecompPreview,
+                halGraphicsCpp: resolution.decompilationAnalysis.halGraphicsPreview,
+              }
+            : undefined,
         },
         mods,
         uniforms,

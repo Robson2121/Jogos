@@ -43,6 +43,53 @@ const LS_MODS_KEY = 'vektor_native_mods_v1';
 const LS_UNIFORMS_KEY = 'vektor_native_uniforms_v1';
 const LS_CONTROLLERS_KEY = 'vektor_native_controllers_v1';
 
+function normalizeStoredGames(list: GameTitle[]): GameTitle[] {
+  return list.map((g) => {
+    if (INITIAL_SHOWCASE_IDS.has(g.id)) return g;
+    const hint = `${g.sourceFileName || ''} ${g.title || ''}`.toLowerCase();
+    const isClearlyWiiOrGc =
+      /(?:^|[^a-z0-9])(wii|gamecube|nkit|wbfs|rvz|wia|gcz)(?:[^a-z0-9]|$)/i.test(hint) ||
+      /(?:bros|mario|zelda|metroid|kart|smash|party|sports|galaxy|donkey|kirby)wii/i.test(hint);
+    if (isClearlyWiiOrGc && g.console !== 'GameCube / Wii') {
+      return {
+        ...g,
+        console: 'GameCube / Wii',
+        originalFormat: g.sourceFileName?.toLowerCase().endsWith('.wbfs')
+          ? 'Wii WBFS · PowerPC Broadway'
+          : g.sourceFileName?.toLowerCase().endsWith('.rvz')
+          ? 'Dolphin RVZ · PowerPC Broadway'
+          : 'Wii Disc ISO · PowerPC Broadway',
+        nativeTarget: g.nativeTarget
+          .replace(/PCSX2|DuckStation|RPCS3|RetroArch|mGBA|melonDS|Vektor Reverse C\+\+20 Engine.*/i, 'Dolphin Engine')
+          .includes('Dolphin')
+          ? g.nativeTarget.replace(/PCSX2|DuckStation|RPCS3|RetroArch|mGBA|melonDS/i, 'Dolphin Engine')
+          : `${g.nativeTarget.split(' · ')[0]} · Dolphin Engine`,
+      };
+    }
+
+    const srcName = (g.sourceFileName || '').toLowerCase();
+    const isClearlyPs1 =
+      srcName.endsWith('.ecm') ||
+      /(?:^|[^a-z0-9])(ps1|psx|psone|playstation[\s._-]*1)(?:[^a-z0-9]|$)/i.test(hint) ||
+      (/\.(bin|img|mdf)$/i.test(srcName) && g.console === 'PlayStation 2' && g.sizeGb > 0 && g.sizeGb < 0.86);
+    if (isClearlyPs1 && g.console !== 'PlayStation 1') {
+      return {
+        ...g,
+        console: 'PlayStation 1',
+        originalFormat: srcName.endsWith('.ecm')
+          ? 'PS1 Disc Image (.ecm) · MIPS R3000A'
+          : 'PS1 Disc Image · MIPS R3000A',
+        nativeTarget: g.nativeTarget
+          .replace(/PCSX2|Dolphin Engine|RPCS3|RetroArch|mGBA|melonDS|Vektor Reverse C\+\+20 Engine.*/i, 'DuckStation Engine')
+          .includes('DuckStation')
+          ? g.nativeTarget.replace(/PCSX2|Dolphin Engine|RPCS3|RetroArch|mGBA|melonDS/i, 'DuckStation Engine')
+          : `${g.nativeTarget.split(' · ')[0]} · DuckStation Engine`,
+      };
+    }
+    return g;
+  });
+}
+
 function readStored<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
@@ -68,7 +115,7 @@ export default function App() {
   );
 
   const [games, setGames] = useState<GameTitle[]>(() =>
-    readStored(LS_GAMES_KEY, INITIAL_GAMES)
+    normalizeStoredGames(readStored(LS_GAMES_KEY, INITIAL_GAMES))
   );
   const [selectedGraphicsGameId, setSelectedGraphicsGameId] = useState<string>(
     () => games[0]?.id || ''
@@ -430,6 +477,7 @@ export default function App() {
 
           {activeSection === 'controllers' && (
             <ControllersLatencyView
+              games={games}
               profiles={controllerProfiles}
               activeProfileId={activeControllerId}
               onSelectProfile={setActiveControllerId}
